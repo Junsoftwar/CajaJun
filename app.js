@@ -593,6 +593,35 @@ function renderFiados() {
   });
 }
 
+function obtenerEtiquetaGrupoVenta(v) {
+  const ahora = new Date();
+  const inicioHoy = new Date(ahora.getFullYear(), ahora.getMonth(), ahora.getDate()).getTime();
+  const inicioAyer = inicioHoy - 24 * 60 * 60 * 1000;
+
+  if (Number.isFinite(v.timestamp)) {
+    const d = new Date(v.timestamp);
+    const inicioVenta = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+    if (inicioVenta === inicioHoy) return "Hoy";
+    if (inicioVenta === inicioAyer) return "Ayer";
+
+    const mesAnio = d.toLocaleDateString("es-BO", { month: "long", year: "numeric" });
+    const capitalizado = mesAnio.charAt(0).toUpperCase() + mesAnio.slice(1);
+    const diaTexto = d.toLocaleDateString("es-BO", { day: "2-digit", month: "2-digit" });
+
+    if (d.getMonth() === ahora.getMonth() && d.getFullYear() === ahora.getFullYear()) {
+      return `Este mes · ${diaTexto}`;
+    }
+    return capitalizado;
+  }
+
+  const fechaTxt = String(v.fecha || "");
+  const prefijoHoy = `${String(ahora.getDate()).padStart(2, "0")}/${String(ahora.getMonth() + 1).padStart(2, "0")}`;
+  if (fechaTxt.startsWith(prefijoHoy)) return "Hoy";
+  const soloDiaMes = fechaTxt.split(",")[0].trim();
+  return soloDiaMes ? `Fecha ${soloDiaMes}` : "Anteriores";
+}
+
 function renderVentas() {
   const ul = document.getElementById("lista-ventas");
   if (!ul) return;
@@ -604,7 +633,20 @@ function renderVentas() {
     return;
   }
 
+  let grupoActual = null;
+
   estado.ventas.forEach((v) => {
+    const grupo = obtenerEtiquetaGrupoVenta(v);
+
+    if (grupo !== grupoActual) {
+      grupoActual = grupo;
+      const headerLi = document.createElement("li");
+      headerLi.style.cssText =
+        "background:#f1f5f9;color:#0f4c81;font-weight:800;font-size:0.82rem;padding:6px 10px;border-radius:6px;margin-top:4px;text-transform:uppercase;letter-spacing:0.3px;";
+      headerLi.textContent = grupo;
+      ul.appendChild(headerLi);
+    }
+
     const anulada = v.estado === "anulada";
     const detalleProductos =
       Array.isArray(v.items) && v.items.length > 0
