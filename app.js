@@ -1,23 +1,26 @@
 const STORAGE_KEY = "cajaju_v3";
-const CLAVE_ACTIVACION = "CAJAJU-2026";
+const CLAVE_PERMANENTE = "CAJAJU-2026";
+const CLAVE_MENSUAL = "CAJUN_2027";
+const DIAS_LICENCIA_MENSUAL = 30;
 const LLAVE_ACTIVADO = "cajaju_activada_v1";
+const LLAVE_LICENCIA = "cajaju_licencia_v2";
 const CLAVE_QR_STORAGE = "cajaju_qr_pago";
 
 const estadoInicial = {
   tienda: "Tienda",
-  productos: [
-    { id: 1, nombre: "Coca-Cola 2L", costo: 11.0, precio: 14.0, stock: 20 },
-    { id: 2, nombre: "Arroz 1kg", costo: 7.0, precio: 9.5, stock: 35 },
-    { id: 3, nombre: "Aceite 900ml", costo: 13.0, precio: 16.0, stock: 15 }
-  ],
+  productos: [],
   carrito: [],
   ventas: [],
-  fiados: []
+  fiados: [],
+  listaCompras: []
 };
 
 let eventosConfigurados = false;
 let appIniciada = false;
 let interceptadorBotonConfigurado = false;
+let toquesTienda = 0;
+let temporizadorToques = null;
+let filtroPeriodo = "hoy"; // "hoy" | "mes" | "todo"
 
 function clonarEstadoInicial() {
   return JSON.parse(JSON.stringify(estadoInicial));
@@ -44,9 +47,11 @@ function cargarEstado() {
       productos: Array.isArray(parsed.productos) ? parsed.productos : base.productos,
       carrito: Array.isArray(parsed.carrito) ? parsed.carrito : base.carrito,
       ventas: Array.isArray(parsed.ventas) ? parsed.ventas : base.ventas,
-      fiados: Array.isArray(parsed.fiados) ? parsed.fiados : base.fiados
+      fiados: Array.isArray(parsed.fiados) ? parsed.fiados : base.fiados,
+      listaCompras: Array.isArray(parsed.listaCompras) ? parsed.listaCompras : base.listaCompras
     };
   } catch (err) {
+    console.warn("No se pudo leer el estado guardado:", err);
     return base;
   }
 }
@@ -56,8 +61,10 @@ let estado = clonarEstadoInicial();
 function guardarEstado() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(estado));
+    return true;
   } catch (err) {
     console.warn("No se pudo guardar en localStorage:", err);
+    return false;
   }
 }
 
@@ -80,10 +87,41 @@ function configurarNavegacion() {
   });
 }
 
+function filtrarVentasPorPeriodo(ventas) {
+  const ahora = new Date();
+  const diaHoy = ahora.getDate();
+  const mesHoy = ahora.getMonth();
+  const anioHoy = ahora.getFullYear();
+
+  const prefijoDiaMes = `${String(diaHoy).padStart(2, "0")}/${String(mesHoy + 1).padStart(2, "0")}`;
+  const sufijoMes = `/${String(mesHoy + 1).padStart(2, "0")}`;
+
+  return ventas.filter((v) => {
+    if (filtroPeriodo === "todo") return true;
+
+    if (Number.isFinite(v.timestamp)) {
+      const d = new Date(v.timestamp);
+      if (filtroPeriodo === "hoy") {
+        return d.getDate() === diaHoy && d.getMonth() === mesHoy && d.getFullYear() === anioHoy;
+      }
+      if (filtroPeriodo === "mes") {
+        return d.getMonth() === mesHoy && d.getFullYear() === anioHoy;
+      }
+    }
+
+    const fechaTxt = String(v.fecha || "");
+    if (filtroPeriodo === "hoy") return fechaTxt.startsWith(prefijoDiaMes);
+    if (filtroPeriodo === "mes") return fechaTxt.includes(sufijoMes);
+    return true;
+  });
+}
+
 function calcularMetricas() {
   const ventasValidas = estado.ventas.filter((v) => v.estado !== "anulada");
-  const ventasContado = ventasValidas.reduce((acc, v) => acc + (Number(v.total) || 0), 0);
-  const gananciaReal = ventasValidas.reduce((acc, v) => acc + (Number(v.ganancia) || 0), 0);
+  const ventasFiltradas = filtrarVentasPorPeriodo(ventasValidas);
+
+  const ventasContado = ventasFiltradas.reduce((acc, v) => acc + (Number(v.total) || 0), 0);
+  const gananciaReal = ventasFiltradas.reduce((acc, v) => acc + (Number(v.ganancia) || 0), 0);
   const fiadosPendientes = estado.fiados
     .filter((f) => !f.pagado)
     .reduce((acc, f) => acc + (Number(f.total) || 0), 0);
@@ -127,6 +165,7 @@ function renderTodo() {
   renderTablaProductos();
   renderFiados();
   renderVentas();
+  renderListaCompras();
   guardarEstado();
 }
 
@@ -218,6 +257,27 @@ function renderCarrito() {
   actualizarMontoQR();
 }
 
+function agregarProductoAListaCompras(prod, cantidadSugerida = 1) {
+  if (!prod) return;
+  const nombreNorm = String(prod.nombre || "").trim().toLowerCase();
+  if (!nombreNorm) return;
+
+  const yaExiste = estado.listaCompras.some(
+    (item) =>
+      item.productoId === prod.id ||
+      String(item.nombre || "").trim().toLowerCase() === nombreNorm
+  );
+
+  if (!yaExiste) {
+    estado.listaCompras.unshift({
+      id: Date.now() + Math.floor(Math.random() * 10000),
+      nombre: prod.nombre,
+      cantidad: Math.max(1, Number(cantidadSugerida) || 1),
+      productoId: prod.id
+    });
+  }
+}
+
 function procesarVenta(tipo) {
   if (estado.carrito.length === 0) {
     alert("Primero añade productos a la venta.");
@@ -236,6 +296,7 @@ function procesarVenta(tipo) {
   let total = 0;
   let ganancia = 0;
   const itemsVendidos = [];
+  const agotadosEnVenta = [];
 
   estado.carrito.forEach((item) => {
     const prod = estado.productos.find((p) => p.id === item.id);
@@ -259,6 +320,10 @@ function procesarVenta(tipo) {
 
     if (prod) {
       prod.stock = Math.max(0, stockActual - cantVendida);
+      if (prod.stock === 0) {
+        agregarProductoAListaCompras(prod, 1);
+        agotadosEnVenta.push(prod.nombre);
+      }
     }
   });
 
@@ -278,9 +343,15 @@ function procesarVenta(tipo) {
     .map((item) => `${item.nombre} x${item.cantidad}`)
     .join(", ");
 
+  const avisoAgotados =
+    agotadosEnVenta.length > 0
+      ? `\nStock agotado añadido a Lista de compras: ${agotadosEnVenta.join(", ")}.`
+      : "";
+
   if (tipo === "contado") {
     estado.ventas.unshift({
       id: Date.now() + Math.floor(Math.random() * 1000),
+      timestamp: Date.now(),
       fecha,
       tipo: "contado",
       cliente: cliente || "Cliente general",
@@ -289,7 +360,7 @@ function procesarVenta(tipo) {
       items: itemsVendidos,
       estado: "activa"
     });
-    alert(`Venta al contado registrada: ${resumenItems} — ${bs(total)}`);
+    alert(`Venta al contado registrada: ${resumenItems} — ${bs(total)}${avisoAgotados}`);
   } else {
     estado.fiados.unshift({
       id: Date.now() + Math.floor(Math.random() * 1000),
@@ -300,7 +371,7 @@ function procesarVenta(tipo) {
       items: itemsVendidos,
       pagado: false
     });
-    alert(`Fiado registrado a nombre de ${cliente} (${resumenItems}) por ${bs(total)}`);
+    alert(`Fiado registrado a nombre de ${cliente} (${resumenItems}) por ${bs(total)}${avisoAgotados}`);
   }
 
   estado.carrito = [];
@@ -338,6 +409,7 @@ function cobrarFiado(idFiado) {
   fiado.pagado = true;
   estado.ventas.unshift({
     id: Date.now() + Math.floor(Math.random() * 1000),
+    timestamp: Date.now(),
     fecha: new Date().toLocaleString("es-BO", {
       day: "2-digit",
       month: "2-digit",
@@ -419,6 +491,10 @@ function editarProducto(idProd) {
   prod.costo = nuevoCosto;
   prod.precio = nuevoPrecio;
   prod.stock = nuevoStock;
+
+  if (nuevoStock === 0) {
+    agregarProductoAListaCompras(prod, 1);
+  }
 
   estado.carrito.forEach((item) => {
     if (item.id === idProd) {
@@ -560,6 +636,464 @@ function renderVentas() {
   });
 }
 
+/* =========================================================
+   FILTRO POR PERIODO (HOY / ESTE MES / TODO)
+   ========================================================= */
+
+function asegurarFiltroPeriodoReportes() {
+  const vistaReportes = document.getElementById("tab-reportes");
+  if (!vistaReportes || document.getElementById("cajaju-filtro-periodo")) return;
+
+  const barra = document.createElement("div");
+  barra.id = "cajaju-filtro-periodo";
+  barra.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
+  barra.innerHTML = `
+    <span class="prod-meta" style="font-weight:700;">Ver resumen:</span>
+    <button type="button" class="btn-pequeno" data-periodo="hoy">Hoy</button>
+    <button type="button" class="btn-pequeno btn-secundario" data-periodo="mes">Este mes</button>
+    <button type="button" class="btn-pequeno btn-secundario" data-periodo="todo">Todo</button>
+  `;
+
+  vistaReportes.insertBefore(barra, vistaReportes.firstChild);
+
+  barra.querySelectorAll("button[data-periodo]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      filtroPeriodo = btn.dataset.periodo;
+      barra.querySelectorAll("button[data-periodo]").forEach((b) => {
+        b.classList.toggle("btn-secundario", b.dataset.periodo !== filtroPeriodo);
+      });
+      renderTodo();
+    });
+  });
+}
+
+/* =========================================================
+   RESPALDO Y RESTAURACIÓN DE DATOS (PERDURABILIDAD)
+   ========================================================= */
+
+function exportarRespaldoJSON() {
+  const paquete = {
+    app: "CajaJun",
+    version: "1.0",
+    fechaExportacion: new Date().toISOString(),
+    datos: {
+      tienda: estado.tienda,
+      productos: estado.productos,
+      carrito: estado.carrito,
+      ventas: estado.ventas,
+      fiados: estado.fiados,
+      listaCompras: estado.listaCompras
+    }
+  };
+
+  const blob = new Blob([JSON.stringify(paquete, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const enlace = document.createElement("a");
+  const fechaCorta = new Date().toISOString().slice(0, 10);
+  const nombreLimpio = String(estado.tienda || "tienda")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+
+  enlace.href = url;
+  enlace.download = `respaldo-cajajun-${nombreLimpio || "tienda"}-${fechaCorta}.json`;
+  document.body.appendChild(enlace);
+  enlace.click();
+  enlace.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function importarRespaldoJSON(archivo) {
+  if (!archivo) return;
+
+  const lector = new FileReader();
+  lector.onload = (e) => {
+    try {
+      const parsed = JSON.parse(String(e.target.result || ""));
+      const fuente = parsed && parsed.datos && typeof parsed.datos === "object" ? parsed.datos : parsed;
+
+      if (!fuente || !Array.isArray(fuente.productos)) {
+        alert("El archivo seleccionado no tiene un formato de respaldo válido de CajaJun.");
+        return;
+      }
+
+      const confirmar = confirm(
+        "Esto reemplazará los datos actuales en este dispositivo con los del respaldo. ¿Deseas continuar?"
+      );
+      if (!confirmar) return;
+
+      const base = clonarEstadoInicial();
+      estado = {
+        tienda: typeof fuente.tienda === "string" && fuente.tienda.trim() ? fuente.tienda.trim() : base.tienda,
+        productos: Array.isArray(fuente.productos) ? fuente.productos : base.productos,
+        carrito: Array.isArray(fuente.carrito) ? fuente.carrito : base.carrito,
+        ventas: Array.isArray(fuente.ventas) ? fuente.ventas : base.ventas,
+        fiados: Array.isArray(fuente.fiados) ? fuente.fiados : base.fiados,
+        listaCompras: Array.isArray(fuente.listaCompras) ? fuente.listaCompras : base.listaCompras
+      };
+
+      renderTodo();
+      alert("Respaldo restaurado correctamente.");
+    } catch (err) {
+      alert("No se pudo leer el archivo de respaldo. Verifica que sea un JSON válido.");
+    }
+  };
+  lector.readAsText(archivo);
+}
+
+function asegurarSeccionRespaldo() {
+  if (!document.body || document.getElementById("cajaju-seccion-respaldo")) return;
+
+  const vistaReportes = document.getElementById("tab-reportes");
+  const contenedorDestino = vistaReportes || document.querySelector("main") || document.body;
+
+  const seccion = document.createElement("section");
+  seccion.id = "cajaju-seccion-respaldo";
+  seccion.className = "panel";
+
+  seccion.innerHTML = `
+    <div class="panel-header">
+      <div>
+        <h2>Respaldo de seguridad</h2>
+        <p class="prod-meta">Guarda una copia de tus productos, ventas y fiados o restáurala en otro dispositivo.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="button" id="btn-exportar-respaldo" class="btn-pequeno">Descargar respaldo</button>
+        <label for="input-importar-respaldo" class="btn-pequeno btn-secundario" style="cursor:pointer;display:inline-block;">
+          Restaurar respaldo
+        </label>
+        <input type="file" id="input-importar-respaldo" accept=".json,application/json" style="display:none;" />
+      </div>
+    </div>
+  `;
+
+  contenedorDestino.appendChild(seccion);
+
+  const btnExportar = document.getElementById("btn-exportar-respaldo");
+  const inputImportar = document.getElementById("input-importar-respaldo");
+
+  if (btnExportar) {
+    btnExportar.addEventListener("click", exportarRespaldoJSON);
+  }
+
+  if (inputImportar) {
+    inputImportar.addEventListener("change", (event) => {
+      const archivo = event.target.files && event.target.files[0];
+      importarRespaldoJSON(archivo);
+      event.target.value = "";
+    });
+  }
+}
+
+/* =========================================================
+   LISTA DE COMPRAS / REPOSICIÓN DE MERCADERÍA (SOLO EN PRODUCTOS)
+   ========================================================= */
+
+function asegurarSeccionListaCompras() {
+  if (!document.body || document.getElementById("cajaju-seccion-compras")) return;
+
+  const vistaProductos = document.getElementById("tab-productos");
+  const contenedorDestino = vistaProductos || document.querySelector("main") || document.body;
+
+  const seccion = document.createElement("section");
+  seccion.id = "cajaju-seccion-compras";
+  seccion.className = "panel";
+
+  seccion.innerHTML = `
+    <div class="panel-header">
+      <div>
+        <h2>Lista de compras / faltantes</h2>
+        <p class="prod-meta">Los productos que se agotan (stock 0) se anotan aquí automáticamente.</p>
+      </div>
+      <button type="button" id="btn-cargar-agotados" class="btn-pequeno btn-secundario">
+        Sincronizar agotados (stock 0)
+      </button>
+    </div>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <input
+        id="input-compra-nombre"
+        type="text"
+        placeholder="¿Qué falta? (ej. Azúcar 1kg, Pilas AA)"
+        style="flex:2;min-width:180px;width:auto;"
+      />
+      <input
+        id="input-compra-cant"
+        type="number"
+        min="1"
+        value="1"
+        placeholder="Cant."
+        style="width:84px;"
+      />
+      <button type="button" id="btn-agregar-compra" class="btn-pequeno">
+        Anotar
+      </button>
+    </div>
+
+    <ul id="lista-compras-faltantes" class="lista-simple"></ul>
+  `;
+
+  contenedorDestino.appendChild(seccion);
+
+  const btnAgregar = document.getElementById("btn-agregar-compra");
+  const inputNombre = document.getElementById("input-compra-nombre");
+  const inputCant = document.getElementById("input-compra-cant");
+  const btnAgotados = document.getElementById("btn-cargar-agotados");
+
+  function agregarItemCompra() {
+    const nombre = inputNombre ? inputNombre.value.trim() : "";
+    const cantidad = Math.max(1, parseInt(inputCant ? inputCant.value : "1", 10) || 1);
+
+    if (!nombre) {
+      alert("Escribe el nombre de lo que falta comprar.");
+      if (inputNombre) inputNombre.focus();
+      return;
+    }
+
+    const prodCoincidente = estado.productos.find(
+      (p) => String(p.nombre || "").trim().toLowerCase() === nombre.toLowerCase()
+    );
+
+    const existente = estado.listaCompras.find(
+      (item) => String(item.nombre || "").trim().toLowerCase() === nombre.toLowerCase()
+    );
+
+    if (existente) {
+      existente.cantidad = (Number(existente.cantidad) || 1) + cantidad;
+    } else {
+      estado.listaCompras.unshift({
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        nombre: prodCoincidente ? prodCoincidente.nombre : nombre,
+        cantidad,
+        productoId: prodCoincidente ? prodCoincidente.id : null
+      });
+    }
+
+    if (inputNombre) inputNombre.value = "";
+    if (inputCant) inputCant.value = "1";
+    renderTodo();
+  }
+
+  if (btnAgregar) btnAgregar.addEventListener("click", agregarItemCompra);
+  if (inputNombre) {
+    inputNombre.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        agregarItemCompra();
+      }
+    });
+  }
+
+  if (btnAgotados) {
+    btnAgotados.addEventListener("click", () => {
+      const agotados = estado.productos.filter((p) => (Number(p.stock) || 0) <= 0);
+      if (agotados.length === 0) {
+        alert("No hay productos con stock 0 en este momento.");
+        return;
+      }
+
+      const antes = estado.listaCompras.length;
+      agotados.forEach((prod) => agregarProductoAListaCompras(prod, 1));
+      const agregados = estado.listaCompras.length - antes;
+
+      if (agregados === 0) {
+        alert("Todos los productos agotados ya están en tu lista de compras.");
+      } else {
+        renderTodo();
+      }
+    });
+  }
+}
+
+function editarItemCompra(idCompra) {
+  const item = estado.listaCompras.find((entry) => entry.id === idCompra);
+  if (!item) return;
+
+  const nombreActual = String(item.nombre || "");
+  const cantActual = Math.max(1, Number(item.cantidad) || 1);
+
+  const nuevoNombreStr = prompt("Editar nombre del faltante:", nombreActual);
+  if (nuevoNombreStr === null) return;
+
+  const nuevoNombre = nuevoNombreStr.trim();
+  if (!nuevoNombre) {
+    alert("El nombre no puede estar vacío.");
+    return;
+  }
+
+  const nuevaCantStr = prompt(
+    `Editar cantidad para "${nuevoNombre}" (actual: ${cantActual}):`,
+    String(cantActual)
+  );
+  if (nuevaCantStr === null) return;
+
+  const nuevaCant = parseInt(nuevaCantStr, 10);
+  if (!Number.isInteger(nuevaCant) || nuevaCant < 1) {
+    alert("Escribe una cantidad válida (1 o mayor).");
+    return;
+  }
+
+  const prodCoincidente = estado.productos.find(
+    (p) => String(p.nombre || "").trim().toLowerCase() === nuevoNombre.toLowerCase()
+  );
+
+  item.nombre = prodCoincidente ? prodCoincidente.nombre : nuevoNombre;
+  item.cantidad = nuevaCant;
+  item.productoId = prodCoincidente ? prodCoincidente.id : null;
+
+  renderTodo();
+}
+
+function marcarComprado(idCompra) {
+  const idx = estado.listaCompras.findIndex((item) => item.id === idCompra);
+  if (idx === -1) return;
+
+  const item = estado.listaCompras[idx];
+  const cantComprada = Math.max(1, Number(item.cantidad) || 1);
+
+  if (item.productoId !== null && item.productoId !== undefined) {
+    const prod = estado.productos.find((p) => p.id === item.productoId);
+    if (prod) {
+      const sumar = confirm(
+        `¿Sumar +${cantComprada} al stock de "${prod.nombre}" al quitarlo de la lista de compras?`
+      );
+      if (sumar) {
+        prod.stock = Math.max(0, Number(prod.stock) || 0) + cantComprada;
+      }
+    }
+  }
+
+  estado.listaCompras.splice(idx, 1);
+  renderTodo();
+}
+
+function renderListaCompras() {
+  const ul = document.getElementById("lista-compras-faltantes");
+  if (!ul) return;
+
+  ul.innerHTML = "";
+
+  if (!Array.isArray(estado.listaCompras) || estado.listaCompras.length === 0) {
+    ul.innerHTML = `<li class="prod-meta">No hay faltantes anotados.</li>`;
+    return;
+  }
+
+  estado.listaCompras.forEach((item) => {
+    const li = document.createElement("li");
+    li.className = "item-fila";
+    li.innerHTML = `
+      <div>
+        <strong>${escaparHTML(item.nombre)}</strong>
+        <span class="prod-meta"> — Cantidad: ${Math.max(1, Number(item.cantidad) || 1)}</span>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn-pequeno btn-secundario" onclick="editarItemCompra(${Number(item.id)})">
+          Editar
+        </button>
+        <button type="button" class="btn-pequeno btn-exito" onclick="marcarComprado(${Number(item.id)})">
+          Comprado
+        </button>
+      </div>
+    `;
+    ul.appendChild(li);
+  });
+}
+
+/* =========================================================
+   NOMBRE DE TIENDA EDITABLE (5 TOQUES RÁPIDOS)
+   ========================================================= */
+
+function abrirModalNombreTienda() {
+  if (!document.body) return;
+  const existente = document.getElementById("cajaju-modal-nombre-tienda");
+  if (existente) existente.remove();
+
+  const overlay = document.createElement("div");
+  overlay.id = "cajaju-modal-nombre-tienda";
+  overlay.style.cssText =
+    "position:fixed;inset:0;background:rgba(15,23,42,0.65);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9998;font-family:system-ui,-apple-system,sans-serif;";
+
+  overlay.innerHTML = `
+    <div style="background:#ffffff;color:#111827;max-width:380px;width:100%;padding:20px;border-radius:12px;box-shadow:0 12px 28px rgba(0,0,0,0.22);">
+      <h3 style="margin:0 0 6px;font-size:1.1rem;">Nombre de la tienda</h3>
+      <p style="margin:0 0 12px;font-size:0.88rem;color:#4b5563;">
+        Personaliza el nombre que se muestra en tu tienda (se guarda en este dispositivo).
+      </p>
+      <input
+        id="cajaju-input-nombre-tienda"
+        type="text"
+        maxlength="50"
+        value="${escaparHTML(estado.tienda)}"
+        style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #cbd5e1;border-radius:8px;font-size:0.95rem;margin-bottom:12px;"
+      />
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button type="button" id="cajaju-cancelar-tienda" class="btn-pequeno btn-secundario">Cancelar</button>
+        <button type="button" id="cajaju-guardar-tienda" class="btn-pequeno">Guardar</button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+
+  const input = document.getElementById("cajaju-input-nombre-tienda");
+  const btnGuardar = document.getElementById("cajaju-guardar-tienda");
+  const btnCancelar = document.getElementById("cajaju-cancelar-tienda");
+
+  function cerrar() {
+    overlay.remove();
+  }
+
+  function guardar() {
+    const nuevoNombre = input ? input.value.trim() : "";
+    if (!nuevoNombre) {
+      alert("Escribe un nombre válido para la tienda.");
+      if (input) input.focus();
+      return;
+    }
+    estado.tienda = nuevoNombre;
+    cerrar();
+    renderTodo();
+  }
+
+  if (btnCancelar) btnCancelar.addEventListener("click", cerrar);
+  if (btnGuardar) btnGuardar.addEventListener("click", guardar);
+  if (input) {
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        guardar();
+      } else if (e.key === "Escape") {
+        cerrar();
+      }
+    });
+    input.focus();
+    input.select();
+  }
+}
+
+function configurarCincoToquesTienda() {
+  const elTienda = document.getElementById("nombre-tienda");
+  if (!elTienda || elTienda.dataset.cincoToquesListo === "true") return;
+
+  elTienda.dataset.cincoToquesListo = "true";
+  elTienda.style.cursor = "pointer";
+  elTienda.style.userSelect = "none";
+
+  elTienda.addEventListener("click", () => {
+    toquesTienda++;
+    clearTimeout(temporizadorToques);
+
+    if (toquesTienda >= 5) {
+      toquesTienda = 0;
+      abrirModalNombreTienda();
+    } else {
+      temporizadorToques = setTimeout(() => {
+        toquesTienda = 0;
+      }, 1500);
+    }
+  });
+}
+
 function cargarQRGuardado() {
   const imgQRConfig = document.getElementById("imgQRConfig");
   const textoSinQR = document.getElementById("textoSinQR");
@@ -696,7 +1230,8 @@ function asegurarPieDeMarca() {
   footer.id = "cajaju-footer-marca";
   footer.style.cssText =
     "text-align:center;padding:14px 12px;margin-top:24px;font-size:12px;color:#6b7280;border-top:1px solid #e5e7eb;";
-  footer.innerHTML = "<strong>CajaJun</strong> — Sistema para Tiendas · Desarrollado por <strong>Junsoftwar</strong>";
+  footer.innerHTML =
+    '<strong><span style="color:#158052;">Caja</span><span style="color:#e6a800;">Jun</span></strong> — Sistema para Tiendas · Desarrollado por <strong>Junsoftwar</strong>';
   document.body.appendChild(footer);
 }
 
@@ -721,6 +1256,7 @@ function configurarEventos() {
 
   configurarNavegacion();
   configurarQR();
+  configurarCincoToquesTienda();
 
   const formProd = document.getElementById("form-producto");
   if (formProd) {
@@ -736,13 +1272,17 @@ function configurarEventos() {
         return;
       }
 
-      estado.productos.push({
+      const nuevoProd = {
         id: Date.now() + Math.floor(Math.random() * 1000),
         nombre,
         costo,
         precio,
         stock
-      });
+      };
+      estado.productos.push(nuevoProd);
+      if (stock === 0) {
+        agregarProductoAListaCompras(nuevoProd, 1);
+      }
       e.target.reset();
       renderTodo();
     });
@@ -771,13 +1311,58 @@ function iniciarCajaJun() {
   appIniciada = true;
 
   asegurarPieDeMarca();
+  asegurarSeccionListaCompras();
+  asegurarSeccionRespaldo();
+  asegurarFiltroPeriodoReportes();
   estado = cargarEstado();
   configurarEventos();
   renderTodo();
   registrarServiceWorker();
 }
 
-function renderModalActivacionVisual() {
+function obtenerEstadoLicencia() {
+  try {
+    const raw = localStorage.getItem(LLAVE_LICENCIA);
+    if (raw) {
+      const lic = JSON.parse(raw);
+      if (lic && lic.tipo === "permanente") {
+        return { activa: true, tipo: "permanente", vencida: false };
+      }
+      if (lic && lic.tipo === "mensual" && Number.isFinite(lic.expira)) {
+        if (Date.now() < lic.expira) {
+          return { activa: true, tipo: "mensual", vencida: false, expira: lic.expira };
+        }
+        return { activa: false, tipo: "mensual", vencida: true };
+      }
+    }
+
+    if (localStorage.getItem(LLAVE_ACTIVADO) === "true") {
+      localStorage.setItem(LLAVE_LICENCIA, JSON.stringify({ tipo: "permanente" }));
+      return { activa: true, tipo: "permanente", vencida: false };
+    }
+  } catch (err) {
+    console.warn("Error al verificar licencia:", err);
+  }
+
+  return { activa: false, tipo: null, vencida: false };
+}
+
+function activarLicencia(tipo) {
+  if (tipo === "permanente") {
+    localStorage.setItem(LLAVE_LICENCIA, JSON.stringify({ tipo: "permanente" }));
+    localStorage.setItem(LLAVE_ACTIVADO, "true");
+    return;
+  }
+
+  if (tipo === "mensual") {
+    const ms30Dias = DIAS_LICENCIA_MENSUAL * 24 * 60 * 60 * 1000;
+    const expira = Date.now() + ms30Dias;
+    localStorage.setItem(LLAVE_LICENCIA, JSON.stringify({ tipo: "mensual", expira }));
+    localStorage.removeItem(LLAVE_ACTIVADO);
+  }
+}
+
+function renderModalActivacionVisual(vencida = false) {
   if (!document.body || document.getElementById("cajaju-overlay-activacion")) return;
 
   const overlay = document.createElement("div");
@@ -785,16 +1370,20 @@ function renderModalActivacionVisual() {
   overlay.style.cssText =
     "position:fixed;inset:0;background:rgba(15,23,42,0.75);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9999;font-family:system-ui,-apple-system,sans-serif;";
 
+  const mensaje = vencida
+    ? "Tu acceso mensual de 30 días ha finalizado. Ingresa el código de renovación o de licencia permanente para continuar."
+    : "Escribe el identificador de tu tienda para abrir la caja y el inventario.";
+
   overlay.innerHTML = `
     <div style="background:#ffffff;color:#111827;max-width:420px;width:100%;padding:24px;border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,0.25);">
-      <h2 style="margin:0 0 6px;font-size:1.25rem;">CajaJun — Registro de tienda</h2>
+      <h2 style="margin:0 0 6px;font-size:1.25rem;">CajaJun — ${vencida ? "Renovación de tienda" : "Registro de tienda"}</h2>
       <p style="margin:0 0 14px;font-size:0.9rem;color:#374151;">
-        Escribe el identificador de tu tienda para abrir la caja y el inventario.
+        ${mensaje}
       </p>
       <input
         id="cajaju-input-clave"
         type="text"
-        placeholder="Identificador (ej. ini.tienda)"
+        placeholder="Identificador de acceso"
         autocomplete="off"
         style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:0.95rem;margin-bottom:10px;"
       />
@@ -816,9 +1405,15 @@ function renderModalActivacionVisual() {
   const errorEl = document.getElementById("cajaju-error-clave");
 
   function validar() {
-    const codigo = input.value.trim();
-    if (codigo === CLAVE_ACTIVACION) {
-      localStorage.setItem(LLAVE_ACTIVADO, "true");
+    const codigo = input.value.trim().toUpperCase();
+    if (codigo === CLAVE_PERMANENTE.toUpperCase()) {
+      activarLicencia("permanente");
+      overlay.remove();
+    } else if (
+      codigo === CLAVE_MENSUAL.toUpperCase() ||
+      codigo === "CAJUN-2027"
+    ) {
+      activarLicencia("mensual");
       overlay.remove();
     } else {
       errorEl.textContent = "Identificador no reconocido. Verifica e inténtalo de nuevo.";
@@ -839,7 +1434,8 @@ function configurarBloqueoEnPrimerBoton() {
   document.addEventListener(
     "click",
     (e) => {
-      if (localStorage.getItem(LLAVE_ACTIVADO) === "true") return;
+      const licencia = obtenerEstadoLicencia();
+      if (licencia.activa) return;
 
       const boton = e.target.closest("button");
       if (!boton) return;
@@ -847,7 +1443,7 @@ function configurarBloqueoEnPrimerBoton() {
 
       e.preventDefault();
       e.stopPropagation();
-      renderModalActivacionVisual();
+      renderModalActivacionVisual(licencia.vencida);
     },
     true
   );
@@ -855,10 +1451,7 @@ function configurarBloqueoEnPrimerBoton() {
 
 function pedirClave() {
   iniciarCajaJun();
-
-  if (localStorage.getItem(LLAVE_ACTIVADO) !== "true") {
-    configurarBloqueoEnPrimerBoton();
-  }
+  configurarBloqueoEnPrimerBoton();
 }
 
 if (document.readyState === "loading") {
