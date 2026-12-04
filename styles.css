@@ -1,22 +1,22 @@
 :root {
-  --bg: #eef2f7;               /* Blanco perla limpio para el fondo */
-  --card: #fdfcfa;             /* Blanco perla luminoso para tarjetas y paneles */
-  --texto: #112236;            /* Zafiro oscuro de alta nitidez */
-  --muted: #4b5f75;            /* Gris azulado para textos secundarios */
-  --borde: #cbd6e2;            /* Borde definido y limpio */
-  --primario: #0f4c81;         /* Zafiro profundo vivo */
-  --primario-hover: #09355c;   /* Zafiro intenso al pasar el cursor */
-  --acento: #f26419;           /* Naranja base vibrante para fiados y alertas */
-  --acento-hover: #cf4e0a;     /* Naranja fuerte al pasar el cursor */
-  --precio: #0ca657;           /* Verde vivo para precios y montos positivos */
-  --verde-medio: #158052;      /* Verde medio fresco para marca y pestaña activa */
+  --bg: #eef2f7;
+  --card: #fdfcfa;
+  --texto: #112236;
+  --muted: #4b5f75;
+  --borde: #cbd6e2;
+  --primario: #0f4c81;
+  --primario-hover: #09355c;
+  --acento: #f26419;
+  --acento-hover: #cf4e0a;
+  --precio: #0ca657;
+  --verde-medio: #158052;
   --verde-medio-hover: #106641;
-  --verde-suave: #e3f7ec;      /* Verde menta claro para pestañas inactivas */
+  --verde-suave: #e3f7ec;
   --verde-suave-hover: #c9eed9;
-  --amarillo-marca: #e6a800;   /* Amarillo vivo para "Jun" */
-  --peligro: #d93829;          /* Rojo vivo para eliminar */
+  --amarillo-marca: #e6a800;
+  --peligro: #d93829;
   --peligro-hover: #b02417;
-  --neutro: #dce5f0;           /* Botones secundarios con tono azulado suave */
+  --neutro: #dce5f0;
   --neutro-hover: #c7d5e6;
 }
 
@@ -49,24 +49,22 @@ body {
   font-size: 1.2rem;
   color: var(--primario);
   display: block;
+  cursor: pointer;
+  user-select: none;
 }
 
-.brand small {
-  color: var(--muted);
-  font-size: 0.8rem;
-}
-
-.marca-cajajun {
+.brand .marca-cajajun {
+  font-size: 0.85rem;
   font-weight: 900;
   letter-spacing: 0.2px;
 }
 
-.marca-caja {
-  color: var(--verde-medio);
+.brand .marca-caja {
+  color: #158052 !important;
 }
 
-.marca-jun {
-  color: var(--amarillo-marca);
+.brand .marca-jun {
+  color: #e6a800 !important;
 }
 
 .tabs {
