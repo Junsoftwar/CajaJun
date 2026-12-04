@@ -1,4 +1,4 @@
-const CACHE_NAME = "cajajun-v12";
+const CACHE_NAME = "cajajun-v13";
 const ARCHIVOS_A_GUARDAR = [
   "./",
   "./index.html",
