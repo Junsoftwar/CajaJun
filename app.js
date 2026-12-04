@@ -571,11 +571,19 @@ function renderFiados() {
   }
 
   estado.fiados.forEach((f) => {
+    const detalleProductos =
+      Array.isArray(f.items) && f.items.length > 0
+        ? f.items
+            .map((item) => `${escaparHTML(item.nombre)} x${Math.max(0, Number(item.cantidad) || 0)}`)
+            .join(", ")
+        : "";
+
     const li = document.createElement("li");
     li.className = "item-fila";
     li.innerHTML = `
       <div>
         <strong>${escaparHTML(f.cliente)}</strong> <span class="prod-meta">(${escaparHTML(f.fecha)})</span><br />
+        ${detalleProductos ? `<small style="color:#374151;">Llevó: ${detalleProductos}</small><br />` : ""}
         <span>${bs(f.total)}</span> — <small>${f.pagado ? "Pagado" : "Pendiente"}</small>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
